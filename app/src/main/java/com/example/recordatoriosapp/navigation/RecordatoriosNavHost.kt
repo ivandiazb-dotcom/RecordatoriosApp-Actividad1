@@ -1,6 +1,7 @@
 package com.example.recordatoriosapp.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
@@ -16,7 +17,7 @@ import com.example.recordatoriosapp.viewmodel.ListaRecordatoriosUiState
 import com.example.recordatoriosapp.viewmodel.RecordatoriosViewModel
 import com.example.recordatoriosapp.viewmodel.SettingsViewModel
 import kotlinx.serialization.Serializable
-import androidx.compose.runtime.LaunchedEffect
+
 @Serializable
 data object SettingsRoute
 
@@ -24,6 +25,8 @@ data object SettingsRoute
 fun RecordatoriosNavHost(
     settingsViewModel: SettingsViewModel,
     viewModel: RecordatoriosViewModel,
+    userEmail: String?,
+    onSignOut: () -> Unit,
     navController: NavHostController = rememberNavController()
 ) {
     NavHost(navController = navController, startDestination = ListaRoute) {
@@ -79,6 +82,8 @@ fun RecordatoriosNavHost(
         composable<SettingsRoute> {
             SettingsScreen(
                 viewModel = settingsViewModel,
+                userEmail = userEmail,
+                onSignOut = onSignOut,
                 onVolverClick = { navController.popBackStack() }
             )
         }

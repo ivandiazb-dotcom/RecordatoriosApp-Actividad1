@@ -12,6 +12,15 @@ interface ReminderDao {
     @Query("SELECT * FROM reminders ORDER BY due_at ASC")
     fun observeAll(): Flow<List<ReminderEntity>>
 
+    @Query(
+        """
+        SELECT * FROM reminders
+        WHERE user_id = :userId AND sync_status != 'PENDING_DELETE'
+        ORDER BY due_at ASC
+        """
+    )
+    fun observeAllByUser(userId: String): Flow<List<ReminderEntity>>
+
     @Query("SELECT * FROM reminders WHERE id = :id")
     fun observeById(id: String): Flow<ReminderEntity?>
 
@@ -23,6 +32,15 @@ interface ReminderDao {
 
     @Query("SELECT * FROM reminders WHERE sync_status = 'PENDING' ORDER BY updated_at ASC")
     suspend fun findPendingSync(): List<ReminderEntity>
+
+    @Query(
+        """
+        SELECT * FROM reminders
+        WHERE user_id = :userId AND sync_status IN ('PENDING', 'PENDING_DELETE')
+        ORDER BY updated_at ASC
+        """
+    )
+    suspend fun findPendingSyncByUser(userId: String): List<ReminderEntity>
 
     @Upsert
     suspend fun save(reminder: ReminderEntity)
@@ -40,6 +58,19 @@ interface ReminderDao {
         """
     )
     suspend fun updateCompleted(id: String, completed: Boolean, updatedAt: Long)
+
+    @Query(
+        """
+        UPDATE reminders
+        SET sync_status = 'PENDING_DELETE',
+            updated_at = :updatedAt
+        WHERE id = :id
+        """
+    )
+    suspend fun markAsPendingDelete(id: String, updatedAt: Long)
+
+    @Query("DELETE FROM reminders WHERE id = :id")
+    suspend fun deleteById(id: String)
 
     @Delete
     suspend fun delete(reminder: ReminderEntity)

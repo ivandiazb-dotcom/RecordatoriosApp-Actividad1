@@ -3,8 +3,11 @@ package com.example.recordatoriosapp.data
 import com.example.recordatoriosapp.model.EstadoRecordatorio
 import com.example.recordatoriosapp.model.Prioridad
 import com.example.recordatoriosapp.model.Recordatorio
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -28,29 +31,43 @@ interface RecordatoriosRepository {
     suspend fun sincronizar(): SyncResult
 }
 
-// Implementación Local-First: Room es la fuente de verdad y Retrofit sincroniza sin duplicados
+// Implementación Local-First: Room es la fuente de verdad y Firestore sincroniza por usuario (uid)
+@OptIn(ExperimentalCoroutinesApi::class)
 class RoomRecordatoriosRepository(
     private val reminderDao: ReminderDao,
-    private val apiService: ReminderApiService
+    private val authRepository: AuthRepository,
+    private val firestoreDataSource: FirestoreReminderDataSource
 ) : RecordatoriosRepository {
 
     private val syncMutex = Mutex()
 
     override fun observarRecordatorios(): Flow<List<Recordatorio>> =
-        reminderDao.observeAll().map { lista -> lista.map { it.toDomain() } }
+        authRepository.observeAuthState().flatMapLatest { user ->
+            if (user == null) {
+                flowOf(emptyList())
+            } else {
+                reminderDao.observeAllByUser(user.uid).map { lista ->
+                    lista.map { it.toDomain() }
+                }
+            }
+        }
 
     override fun observarPorId(id: Long): Flow<Recordatorio?> =
         reminderDao.observeById(id.toString()).map { it?.toDomain() }
 
     override fun observarPorEstado(completado: Boolean): Flow<List<Recordatorio>> =
-        reminderDao.observeByStatus(completado).map { lista -> lista.map { it.toDomain() } }
+        observarRecordatorios().map { lista ->
+            lista.filter { (it.estado is EstadoRecordatorio.Completado) == completado }
+        }
 
     override suspend fun obtenerPorId(id: Long): Recordatorio? =
         reminderDao.findById(id.toString())?.toDomain()
 
-    // 1. Guarda primero en Room como PENDING (funciona offline al instante)
+    // 1. Guarda primero en Room asociado al uid actual como PENDING (funciona offline)
     override suspend fun guardar(recordatorio: Recordatorio) {
+        val uid = authRepository.currentUid ?: return
         val entidad = recordatorio.toEntity().copy(
+            userId = uid,
             updatedAt = System.currentTimeMillis(),
             syncStatus = SyncStatus.PENDING
         )
@@ -69,66 +86,62 @@ class RoomRecordatoriosRepository(
         )
     }
 
+    // 3. Marca como PENDING_DELETE en Room (desaparece al instante) e intenta borrar en Firestore
     override suspend fun eliminar(recordatorio: Recordatorio) {
-        reminderDao.delete(recordatorio.toEntity())
-        // Intento controlado de eliminación remota sin bloquear la UI
-        safeApiCall { apiService.delete(recordatorio.id.toString()) }
+        val uid = authRepository.currentUid ?: return
+        val idStr = recordatorio.id.toString()
+        reminderDao.markAsPendingDelete(idStr, System.currentTimeMillis())
+        runCatching {
+            firestoreDataSource.delete(uid, idStr)
+            reminderDao.deleteById(idStr)
+        }
     }
 
-    // 3. Sincronización controlada con Mutex (evita ejecuciones simultáneas y duplicados)
+    // 4. Sincronización controlada con Mutex (evita ejecuciones simultáneas y duplicados)
     override suspend fun sincronizar(): SyncResult = syncMutex.withLock {
-        // Paso A: Subir cambios locales pendientes (PENDING -> PUT -> SYNCED)
-        val pendientes = reminderDao.observeAll().first()
-            .filter { it.syncStatus == SyncStatus.PENDING }
+        val uid = authRepository.currentUid
+            ?: return@withLock SyncResult.PermanentError("No hay una sesión activa.")
 
-        for (entidad in pendientes) {
-            when (val resultado = safeApiCall { apiService.upsert(entidad.id, entidad.toDto()) }) {
-                is RemoteResult.Success -> {
+        try {
+            // Paso A: Subir cambios locales pendientes (PENDING y PENDING_DELETE)
+            val pendientes = reminderDao.findPendingSyncByUser(uid)
+            for (entidad in pendientes) {
+                if (entidad.syncStatus == SyncStatus.PENDING_DELETE) {
+                    firestoreDataSource.delete(uid, entidad.id)
+                    reminderDao.deleteById(entidad.id)
+                } else {
+                    firestoreDataSource.upsert(uid, entidad)
                     reminderDao.save(
                         entidad.copy(
-                            remoteId = resultado.data.id,
+                            remoteId = entidad.id,
                             syncStatus = SyncStatus.SYNCED
                         )
                     )
                 }
-                is RemoteResult.NoConnection -> return@withLock SyncResult.Offline
-                is RemoteResult.Timeout -> return@withLock SyncResult.RetryableError("Tiempo de espera agotado (Timeout). Tus datos locales siguen seguros.")
-                is RemoteResult.HttpError -> {
-                    if (resultado.code in 500..599) {
-                        return@withLock SyncResult.RetryableError("Error del servidor (${resultado.code}). Se reintentará más tarde.")
-                    } else {
-                        reminderDao.save(entidad.copy(syncStatus = SyncStatus.ERROR))
-                        return@withLock SyncResult.PermanentError("Solicitud inválida (${resultado.code}).")
-                    }
-                }
-                is RemoteResult.InvalidData -> {
-                    return@withLock SyncResult.PermanentError("Respuesta inválida del servidor.")
-                }
             }
-        }
 
-        // Paso B: Descargar cambios remotos (GET -> toEntity -> @Upsert en Room)
-        when (val remoto = safeApiCall { apiService.getAll() }) {
-            is RemoteResult.Success -> {
-                remoto.data.forEach { dto ->
-                    val local = reminderDao.findById(dto.id)
-                    // No sobrescribir si el usuario tiene un cambio local pendiente
-                    if (local == null || local.syncStatus != SyncStatus.PENDING) {
-                        reminderDao.save(dto.toEntity())
-                    }
-                }
-                SyncResult.Success
-            }
-            is RemoteResult.NoConnection -> SyncResult.Offline
-            is RemoteResult.Timeout -> SyncResult.RetryableError("Tiempo de espera agotado al consultar el servidor.")
-            is RemoteResult.HttpError -> {
-                if (remoto.code in 500..599) {
-                    SyncResult.RetryableError("Servidor no disponible (${remoto.code}). Mostrando datos locales.")
-                } else {
-                    SyncResult.PermanentError("Error HTTP ${remoto.code} al sincronizar.")
+            // Paso B: Descargar cambios remotos desde users/{uid}/reminders
+            val remotos = firestoreDataSource.getAll(uid)
+            for (remoto in remotos) {
+                val local = reminderDao.findById(remoto.id)
+                if (local == null || local.syncStatus == SyncStatus.SYNCED) {
+                    reminderDao.save(remoto)
                 }
             }
-            is RemoteResult.InvalidData -> SyncResult.PermanentError("Datos remotos inválidos.")
+
+            SyncResult.Success
+        } catch (e: FirebaseFirestoreException) {
+            when (e.code) {
+                FirebaseFirestoreException.Code.UNAVAILABLE -> SyncResult.Offline
+                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                    SyncResult.RetryableError("Tiempo de espera agotado. Tus datos locales siguen seguros.")
+                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    SyncResult.PermanentError("Sin permisos para acceder a estos datos en Firestore.")
+                else ->
+                    SyncResult.RetryableError("Error de Firestore (${e.code}). Se reintentará más tarde.")
+            }
+        } catch (e: Exception) {
+            SyncResult.RetryableError("Error al sincronizar: ${e.localizedMessage ?: "desconocido"}")
         }
     }
 }

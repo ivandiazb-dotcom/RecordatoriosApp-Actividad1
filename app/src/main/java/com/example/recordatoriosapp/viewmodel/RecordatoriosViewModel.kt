@@ -3,6 +3,7 @@ package com.example.recordatoriosapp.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.recordatoriosapp.data.AuthRepository
 import com.example.recordatoriosapp.data.NetworkMonitor
 import com.example.recordatoriosapp.data.RecordatoriosRepository
 import com.example.recordatoriosapp.data.SyncResult
@@ -12,12 +13,15 @@ import com.example.recordatoriosapp.model.Recordatorio
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class RecordatoriosViewModel(
     private val repository: RecordatoriosRepository,
-    private val networkMonitor: NetworkMonitor
+    private val networkMonitor: NetworkMonitor,
+    private val authRepository: AuthRepository
 ) : ViewModel() {
 
     private val _listaUiState = MutableStateFlow<ListaRecordatoriosUiState>(ListaRecordatoriosUiState.Cargando)
@@ -32,6 +36,7 @@ class RecordatoriosViewModel(
     init {
         cargarRecordatorios()
         observarConectividad()
+        observarSesion()
     }
 
     fun cargarRecordatorios() {
@@ -55,6 +60,19 @@ class RecordatoriosViewModel(
                     _estadoRed.value = "Sin conexión. Los cambios se guardan localmente."
                 }
             }
+        }
+    }
+
+    private fun observarSesion() {
+        viewModelScope.launch {
+            authRepository.observeAuthState()
+                .map { it?.uid }
+                .distinctUntilChanged()
+                .collect { uid ->
+                    if (uid != null) {
+                        sincronizarAhora()
+                    }
+                }
         }
     }
 
@@ -148,11 +166,12 @@ class RecordatoriosViewModel(
     companion object {
         fun provideFactory(
             repository: RecordatoriosRepository,
-            networkMonitor: NetworkMonitor
+            networkMonitor: NetworkMonitor,
+            authRepository: AuthRepository
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return RecordatoriosViewModel(repository, networkMonitor) as T
+                return RecordatoriosViewModel(repository, networkMonitor, authRepository) as T
             }
         }
     }

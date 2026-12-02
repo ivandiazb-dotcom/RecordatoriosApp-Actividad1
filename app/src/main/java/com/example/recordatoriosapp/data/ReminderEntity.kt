@@ -23,12 +23,15 @@ enum class SyncStatus {
 @Entity(
     tableName = "reminders",
     indices = [
-        Index(value = ["remote_id"], unique = true)
+        Index(value = ["remote_id"], unique = true),
+        Index(value = ["user_id"])
     ]
 )
 data class ReminderEntity(
     @PrimaryKey
     val id: String = UUID.randomUUID().toString(),
+    @ColumnInfo(name = "user_id")
+    val userId: String = "",
     @ColumnInfo(name = "remote_id")
     val remoteId: String? = null,
     val title: String,

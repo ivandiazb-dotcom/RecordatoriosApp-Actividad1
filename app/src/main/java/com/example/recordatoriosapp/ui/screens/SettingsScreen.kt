@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -33,6 +35,8 @@ import com.example.recordatoriosapp.viewmodel.SettingsViewModel
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
+    userEmail: String?,
+    onSignOut: () -> Unit,
     onVolverClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -129,6 +133,32 @@ fun SettingsScreen(
                         onClick = { viewModel.changeReminderOrder(ReminderOrder.BY_PRIORITY) },
                         label = { Text("Prioridad") }
                     )
+                }
+            }
+
+            HorizontalDivider()
+
+            // 4. Cuenta y cierre de sesión
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Cuenta",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = userEmail ?: "Sesión activa",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onSignOut,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cerrar sesión")
                 }
             }
         }
